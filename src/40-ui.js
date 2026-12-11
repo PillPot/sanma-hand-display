@@ -251,22 +251,28 @@
       body.appendChild(rowDiv);
     }
 
-    // 防守状态
+    // 警戒 / 防守状态
     if (strat) {
+      if (strat.threat && strat.threat.text) {
+        const { rowDiv } = row('警戒');
+        rowDiv.appendChild(textSpan(strat.threat.text, 'shd-strategy'));
+        body.appendChild(rowDiv);
+      }
+
       const { rowDiv } = row('防守');
       if (strat.mode === 'defense') {
-        rowDiv.appendChild(textSpan('已切换（弃和）', 'shd-strategy'));
+        rowDiv.appendChild(textSpan('已弃和 · 安全：' + strat.defense.text, 'shd-strategy'));
         if (strat.defense.dangerText) {
           rowDiv.appendChild(textSpan('  ' + strat.defense.dangerText, 'shd-error'));
         }
       } else if (strat.defense && strat.defense.active) {
-        rowDiv.appendChild(textSpan('有人立直 · 安全：' + strat.defense.text, 'shd-strategy'));
+        rowDiv.appendChild(textSpan('警戒中 · 安全：' + strat.defense.text, 'shd-strategy'));
         if (strat.defense.dangerText) {
           rowDiv.appendChild(textSpan('  ' + strat.defense.dangerText, 'shd-error'));
         }
       } else {
         rowDiv.appendChild(textSpan(
-          (strat.defense && strat.defense.note) || '未触发（没人立直）',
+          (strat.defense && strat.defense.note) || '未触发',
           'shd-dim'
         ));
       }
