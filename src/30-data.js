@@ -1,97 +1,418 @@
-// 数据层：轮询读取雀魂游戏内部状态。
-// 纯旁观——只读字段，不修改游戏任何数据，不影响游戏运行。
-// 字段名来自游戏页面全局对象 view.DesktopMgr.Inst（Laya 引擎）。
+// 数据层：在页面最早阶段接管 WebSocket，旁听对局消息流，维护自家手牌状态。
+// 纯旁观：只读网络消息，不修改、不注入游戏数据，也不改变 send 的内容。
+//
+// 旧版网页客户端可以直接读页面内部对象（view.DesktopMgr），
+// 新版换成了 WebGL 客户端，那些对象已经不存在，所以改走拦截网络消息这条路。
 (function (global) {
   'use strict';
 
-  const T = global.SanmaTiles;
+  const P =
+    typeof window !== 'undefined' && window.SanmaProtocol
+      ? window.SanmaProtocol
+      : require('./20-protocol.js');
+  const T =
+    typeof window !== 'undefined' && window.SanmaTiles
+      ? window.SanmaTiles
+      : require('./tiles.js');
 
-  // 游戏里的牌对象可能是 {val:'3p'} 或直接的字符串，统一取值
-  function tileVal(t) {
-    if (t == null) return null;
-    if (typeof t === 'string') return t;
-    if (typeof t.val !== 'undefined') return String(t.val);
-    return String(t);
+  const REQ_AUTH_GAME = 'lq.FastTest.authGame';
+
+  // 红宝（0m/0p/0s）和普通五按同一种牌处理
+  function tileRank(tile) {
+    const m = /^(\d)([mpsz])$/.exec(String(tile || ''));
+    if (!m) return null;
+    return (m[1] === '0' ? '5' : m[1]) + m[2];
   }
 
-  function tileObjs(list) {
-    if (!list) return [];
-    return list.map(tileVal).filter(Boolean);
-  }
+  function createEngine() {
+    const state = {
+      myAccountId: null,
+      seatList: null,
+      mySeat: null,
+      modeError: null,
+      inRound: false,
+      roundWind: 1,
+      seatWind: null,
+      hand: [],
+      melds: [],
+      kita: 0,
+      doraIndicators: [],
+      lastError: null,
+    };
 
-  // 副露分组。三麻只有碰和杠，副露牌全部同种，
-  // 按"相同牌连在一起"切成组；若结构本身就是按组的二维数组则直接用。
-  function groupMelds(flatVals) {
-    if (flatVals.length === 0) return [];
-    if (Array.isArray(flatVals[0])) return flatVals; // 已经是二维结构
-    const melds = [];
-    let cur = [flatVals[0]];
-    for (let i = 1; i < flatVals.length; i++) {
-      if (flatVals[i] === flatVals[i - 1]) cur.push(flatVals[i]);
-      else {
-        melds.push(cur);
-        cur = [flatVals[i]];
+    // 调试记录：最近若干条解码结果，出问题时可整体复制出来排查
+    const entries = [];
+    const seenErrors = {};
+    const debugOn = () => {
+      try {
+        return !!(global.localStorage && global.localStorage.getItem('shd-debug'));
+      } catch (e) {
+        return false;
+      }
+    };
+    const note = (obj) => {
+      entries.push(obj);
+      if (entries.length > 300) entries.splice(0, entries.length - 300);
+      if (debugOn()) {
+        try {
+          console.log('[三麻手牌拆解]', obj);
+        } catch (e) { /* 控制台不可用就算了 */ }
+      }
+    };
+    const noteError = (e) => {
+      const message = String((e && e.message) || e);
+      state.lastError = message;
+      if (!seenErrors[message]) {
+        seenErrors[message] = true;
+        note({ t: Date.now(), type: 'error', message });
+      }
+    };
+
+    // ---------- 手牌小工具 ----------
+
+    function removeOne(tile) {
+      let i = state.hand.indexOf(tile);
+      if (i < 0) {
+        const rank = tileRank(tile);
+        i = state.hand.findIndex((t) => tileRank(t) === rank);
+      }
+      if (i >= 0) return state.hand.splice(i, 1)[0];
+      return null;
+    }
+
+    // 按"点数"从手牌移除 n 张（红宝和普通五算同种），优先保留红宝
+    function removeRank(tile, n) {
+      const rank = tileRank(tile);
+      const removed = [];
+      for (let k = 0; k < n; k++) {
+        let idx = state.hand.findIndex((t) => tileRank(t) === rank && t[0] !== '0');
+        if (idx < 0) idx = state.hand.findIndex((t) => tileRank(t) === rank);
+        if (idx < 0) break;
+        removed.push(state.hand.splice(idx, 1)[0]);
+      }
+      return removed;
+    }
+
+    function copiesInHand(tile) {
+      const rank = tileRank(tile);
+      return state.hand.filter((t) => tileRank(t) === rank).length;
+    }
+
+    // 宝牌指示牌可能每次全量下发，也可能只下发新增的；两种都认
+    function mergeDoras(list) {
+      if (!list || !list.length) return;
+      const cur = state.doraIndicators;
+      let prefix = list.length >= cur.length;
+      for (let i = 0; prefix && i < cur.length; i++) {
+        if (list[i] !== cur[i]) prefix = false;
+      }
+      if (prefix) {
+        state.doraIndicators = list.slice();
+        return;
+      }
+      const count = {};
+      for (const t of cur) count[t] = (count[t] || 0) + 1;
+      for (const t of list) {
+        if (count[t] > 0) count[t] -= 1;
+        else state.doraIndicators.push(t);
       }
     }
-    melds.push(cur);
-    return melds;
-  }
 
-  /**
-   * 读取一帧游戏状态。
-   * 返回 null：当前不在对局中（大厅/加载中）。
-   * 返回 { error }：游戏对象存在但结构读不出来（多半是雀魂改版了）。
-   * 返回完整状态对象：供 SanmaAnalysis.analyze 使用。
-   */
-  function snapshot() {
-    try {
-      if (typeof view === 'undefined' || !view.DesktopMgr || !view.DesktopMgr.Inst) {
-        return null;
+    // ---------- 动作 → 状态 ----------
+
+    function applyAction(ev) {
+      switch (ev.kind) {
+        case 'newRound':
+          state.hand = (ev.tiles || []).slice();
+          state.melds = [];
+          state.kita = 0;
+          state.doraIndicators = (ev.doras || []).slice();
+          state.roundWind = (ev.chang || 0) + 1;
+          if (state.mySeat !== null) {
+            state.seatWind = ((state.mySeat - (ev.ju || 0) + 3) % 3) + 1;
+          }
+          state.inRound = true;
+          break;
+
+        case 'dealTile':
+          mergeDoras(ev.doras);
+          if (ev.tile && ev.seat === state.mySeat) state.hand.push(ev.tile);
+          break;
+
+        case 'discardTile':
+          mergeDoras(ev.doras);
+          if (ev.tile && ev.seat === state.mySeat) removeOne(ev.tile);
+          break;
+
+        case 'chiPengGang':
+          // actionType：0=吃（三麻没有） 1=碰 2=大明杠
+          if (ev.seat === state.mySeat && ev.tiles && ev.tiles.length) {
+            if (ev.actionType === 1) {
+              removeRank(ev.tiles[0], 2);
+              state.melds.push(ev.tiles.slice());
+            } else if (ev.actionType === 2) {
+              removeRank(ev.tiles[0], 3);
+              state.melds.push(ev.tiles.slice());
+            }
+          }
+          break;
+
+        case 'anGangAddGang': {
+          // 暗杠 in 手里有 4 张；加杠 in 手里有 1 张、场上已有碰。
+          // 不依赖 type 字段的取值（各家资料对 2/3 的解释不一致），按手牌张数判断。
+          mergeDoras(ev.doras);
+          if (ev.seat === state.mySeat && ev.tiles && ev.tiles.length) {
+            const tile = ev.tiles[0];
+            if (copiesInHand(tile) >= 4) {
+              const removed = removeRank(tile, 4);
+              state.melds.push(removed.length === 4 ? removed : [tile, tile, tile, tile]);
+            } else {
+              removeRank(tile, 1);
+              const rank = tileRank(tile);
+              const meld = state.melds.find((g) => tileRank(g[0]) === rank);
+              if (meld) meld.push(tile);
+              else state.melds.push([tile, tile, tile, tile]);
+            }
+          }
+          break;
+        }
+
+        case 'baBei':
+          mergeDoras(ev.doras);
+          if (ev.seat === state.mySeat) {
+            removeRank('4z', 1);
+            state.kita += 1;
+          }
+          break;
+
+        case 'end':
+          state.inRound = false;
+          break;
+
+        default:
+          break;
       }
-      const inst = view.DesktopMgr.Inst;
-      if (!inst || !inst.mainrole || !inst.players || !inst.player_datas) return null;
+    }
 
-      const hand = tileObjs(inst.mainrole.hand);
-      // 顶多是切牌瞬间的空手牌，副露容器必须存在才算进过对局
-      const me = inst.players[0];
-      if (!me || !me.container_ming) return null;
-      if (hand.length === 0 && !me.container_ming.pais) return null;
+    // 动作数据的 XOR 是固定算法，但如果哪天雀魂改了，这里做一层兜底：
+    // 解出来的结果不合理时，再试一次不做 XOR 的。
+    function decodeActionSafe(name, data) {
+      const attempts = [P.wtfDecode(data), data];
+      let lastErr = null;
+      for (const bytes of attempts) {
+        try {
+          const ev = P.decodeAction(name, bytes);
+          if (saneAction(name, ev)) return ev;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      throw lastErr || new Error('动作解码结果异常：' + name);
+    }
 
-      // 手牌里出现三麻不该有的牌（2万-8万）说明读错了，按异常处理
-      for (const t of hand) {
-        if (!T.isValidSanma(t)) return { error: '读到手牌外数据：' + t };
+    function saneAction(name, ev) {
+      if (ev.kind === 'unknown') return false;
+      if (name === 'ActionNewRound') return ev.tiles.length >= 13;
+      if (name === 'ActionDealTile' || name === 'ActionDiscardTile') {
+        return /^[0-9][mpsz]$/.test(String(ev.tile || ''));
+      }
+      if (name === 'ActionChiPengGang' || name === 'ActionAnGangAddGang') {
+        return ev.tiles.length > 0;
+      }
+      return true;
+    }
+
+    // ---------- 网络帧入口 ----------
+
+    function onFrame(buf, conn) {
+      let msg;
+      try {
+        msg = P.parseFrame(buf);
+      } catch (e) {
+        noteError(e);
+        return;
+      }
+      if (!msg) return;
+
+      if (msg.type === P.FRAME.REQUEST) {
+        if (!conn.pending) conn.pending = new Map();
+        conn.pending.set(msg.id, msg.name);
+        if (msg.name === REQ_AUTH_GAME) {
+          try {
+            const req = P.decodeReqAuthGame(msg.data);
+            if (typeof req.accountId === 'number') state.myAccountId = req.accountId;
+          } catch (e) {
+            noteError(e);
+          }
+        }
+        return;
       }
 
-      const isSanma = inst.player_datas.length === 3;
-      if (!isSanma) return { error: '当前是四人麻将，本工具只支持三麻' };
+      if (msg.type === P.FRAME.RESPONSE) {
+        const reqName = (conn.pending && conn.pending.get(msg.id)) || msg.name;
+        if (conn.pending) conn.pending.delete(msg.id);
+        if (reqName === REQ_AUTH_GAME) {
+          try {
+            const res = P.decodeResAuthGame(msg.data);
+            state.seatList = res.seatList;
+            if (!res.seatList.length) {
+              // 还没配对好，下一局再来
+            } else if (res.seatList.length !== 3) {
+              state.modeError = '当前不是三麻对局，本工具只支持三麻';
+            } else {
+              state.modeError = null;
+              if (state.myAccountId !== null) {
+                const seat = res.seatList.indexOf(state.myAccountId);
+                state.mySeat = seat >= 0 ? seat : null;
+              }
+            }
+          } catch (e) {
+            noteError(e);
+          }
+        }
+        return;
+      }
 
-      const melds = groupMelds(tileObjs(me.container_ming.pais));
-      const kita = me.container_babei && me.container_babei.pais
-        ? me.container_babei.pais.length
-        : 0;
-      const doraIndicators = tileObjs(inst.dora);
+      // 通知
+      if (msg.name === 'lq.ActionPrototype') {
+        let proto;
+        try {
+          proto = P.decodeActionPrototype(msg.data);
+        } catch (e) {
+          noteError(e);
+          return;
+        }
+        const ev = (() => {
+          try {
+            return decodeActionSafe(proto.name, proto.data);
+          } catch (e) {
+            noteError(e);
+            return null;
+          }
+        })();
+        if (!ev) return;
+        note({
+          t: Date.now(),
+          type: 'action',
+          name: proto.name,
+          kind: ev.kind,
+          seat: ev.seat,
+          tile: ev.tile,
+          tiles: ev.tiles && ev.tiles.length > 20 ? ev.tiles.length : ev.tiles,
+          hand: state.hand.length,
+        });
+        applyAction(ev);
+        return;
+      }
 
-      // 场风：index_change 0=东 1=南
-      const roundWind = (inst.index_change || 0) + 1;
-      // 自风：庄家 = index_ju 对玩家数取模，自家座位号减庄家即自风
-      const playerCount = isSanma ? 3 : 4;
-      const dealer = (inst.index_ju || 0) % playerCount;
-      const seatWind = ((inst.seat - dealer + playerCount) % playerCount) + 1;
+      if (msg.name === 'lq.NotifyGameEnd' || msg.name === 'lq.NotifyGameFinishReward' || msg.name === 'lq.NotifyGameTerminate') {
+        state.inRound = false;
+        return;
+      }
+
+      if (msg.name) {
+        note({ t: Date.now(), type: 'notify', name: msg.name });
+      }
+    }
+
+    // ---------- 对外：一帧状态 ----------
+
+    function snapshot() {
+      if (state.modeError) return { error: state.modeError };
+      if (!state.inRound) return null;
+      if (!state.seatList || state.mySeat === null || state.seatWind === null) {
+        return { error: '还没拿到座位信息：刷新页面后重开一局试试' };
+      }
+      if (state.hand.length === 0 && state.melds.length === 0) return null;
+
+      for (const t of state.hand) {
+        let ok = true;
+        try {
+          ok = T.isValidSanma(t);
+        } catch (e) {
+          return { error: '无法识别的牌值：' + t };
+        }
+        if (!ok) return { error: '读到手牌外数据：' + t };
+      }
 
       return {
-        hand,
-        melds,
-        kita,
-        doraIndicators,
-        roundWind,
-        seatWind,
+        hand: state.hand.slice(),
+        melds: state.melds.map((g) => g.slice()),
+        kita: state.kita,
+        doraIndicators: state.doraIndicators.slice(),
+        roundWind: state.roundWind,
+        seatWind: state.seatWind,
       };
-    } catch (e) {
-      return { error: String((e && e.message) || e) };
     }
+
+    return { onFrame, snapshot, entries, state };
   }
 
-  const api = { snapshot };
-  if (typeof module !== 'undefined' && module.exports) module.exports = api;
-  else global.SanmaData = api;
+  // ---------- 浏览器：接管 WebSocket ----------
+
+  const isBrowser = typeof window !== 'undefined' && typeof document !== 'undefined';
+  const singleton = isBrowser ? createEngine() : null;
+
+  function installHook() {
+    const NativeWS = global.WebSocket;
+    if (!NativeWS || NativeWS.__shdWrapped) return;
+
+    function consume(data, conn) {
+      try {
+        let bytes = null;
+        if (data instanceof ArrayBuffer) {
+          bytes = new Uint8Array(data);
+        } else if (ArrayBuffer.isView(data)) {
+          bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        } else if (typeof Blob !== 'undefined' && data instanceof Blob) {
+          data.arrayBuffer().then((b) => {
+            try {
+              singleton.onFrame(new Uint8Array(b), conn);
+            } catch (e) { /* 旁观失败不影响游戏 */ }
+          });
+          return;
+        }
+        if (bytes) singleton.onFrame(bytes, conn);
+      } catch (e) {
+        // 旁观失败永远不影响游戏本身
+      }
+    }
+
+    function WrappedWebSocket(url, protocols) {
+      const ws = protocols !== undefined ? new NativeWS(url, protocols) : new NativeWS(url);
+      try {
+        ws.binaryType = 'arraybuffer';
+      } catch (e) { /* 个别环境不让改就算了 */ }
+      const conn = { pending: new Map() };
+      try {
+        ws.addEventListener('message', (ev) => consume(ev.data, conn));
+        const origSend = ws.send;
+        ws.send = function (data) {
+          consume(data, conn);
+          return origSend.call(this, data);
+        };
+      } catch (e) { /* 接管失败也照常返回连接 */ }
+      return ws;
+    }
+
+    WrappedWebSocket.prototype = NativeWS.prototype;
+    try {
+      Object.setPrototypeOf(WrappedWebSocket, NativeWS);
+    } catch (e) { /* 老浏览器兜底 */ }
+    for (const k of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) {
+      try {
+        WrappedWebSocket[k] = NativeWS[k];
+      } catch (e) { /* 忽略 */ }
+    }
+    WrappedWebSocket.__shdWrapped = true;
+    global.WebSocket = WrappedWebSocket;
+  }
+
+  if (isBrowser) {
+    installHook();
+    global.SanmaData = { snapshot: () => singleton.snapshot() };
+    global.__SHD_LOG = singleton.entries;
+  } else {
+    if (typeof module !== 'undefined' && module.exports) module.exports = { createEngine };
+  }
 })(typeof window !== 'undefined' ? window : globalThis);

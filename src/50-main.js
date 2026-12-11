@@ -1,5 +1,6 @@
-// 主循环：定时读游戏状态，变了才重新分析、重画浮窗。
+// 主循环：定时读数据层状态，变了才重新分析、重画浮窗。
 // 任何一步出错都只影响浮窗本身，不影响游戏。
+// 脚本在 document-start 就注入（为了尽早接管 WebSocket），浮窗要等页面结构就绪再启动。
 (function (global) {
   'use strict';
 
@@ -30,5 +31,13 @@
     }
   }
 
-  setInterval(tick, POLL_MS);
+  function start() {
+    setInterval(tick, POLL_MS);
+  }
+
+  if (typeof document !== 'undefined' && document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start);
+  } else {
+    start();
+  }
 })(typeof window !== 'undefined' ? window : globalThis);

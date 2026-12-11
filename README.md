@@ -34,8 +34,9 @@
 | 现象 | 处理 |
 |------|------|
 | 浮窗不出现 | 确认玩的是国际中文服域名；刷新页面；按 F12 看控制台有没有报错 |
-| 提示「雀魂可能改版了，脚本需要更新」 | 雀魂更新后内部字段变了，去仓库看有没有新版本 |
-| 提示「当前是四人麻将」 | 本工具只支持三麻 |
+| 提示「当前不是三麻对局」 | 本工具只支持三麻 |
+| 提示「还没拿到座位信息」 | 脚本装得比对局开始时晚。刷新页面后重开一局 |
+| 数字不对 / 不更新 | 雀魂协议又有变化。控制台执行 `localStorage.setItem('shd-debug','1')` 后刷新，进一局，把控制台里的 `[三麻手牌拆解]` 日志发给作者 |
 | 浮窗挡到东西 | 拖标题栏挪走，位置会记住 |
 
 ## ⚠️ 使用风险（重要）
@@ -44,7 +45,10 @@
 
 ## 开发说明（给以后维护的自己）
 
-- 代码结构：`src/` 里是源码（tiles 牌值 / analysis 拆解算法 / data 读游戏状态 / ui 浮窗 / main 主循环），`build.sh` 把它们拼成单文件 `sanma-hand-display.user.js`（拼完的文件才是装进浏览器的那个）
-- 跑测试：`node --test test/tiles.test.js test/analysis.test.js`
+- 数据从哪来：新版雀魂是 WebGL 客户端，页面内部对象读不到了。脚本在页面最早阶段（`document-start`）接管 `window.WebSocket`，旁听对局消息流，按 liqi 协议解码。只读消息，不发送、不修改任何游戏数据。
+- 代码结构：`src/` 里是源码（tiles 牌值 / analysis 拆解算法 / 20-protocol 帧与协议解码 / 30-data WebSocket 拦截与对局状态机 / 40-ui 浮窗 / 50-main 主循环），`build.sh` 把它们拼成单文件 `sanma-hand-display.user.js`（拼完的文件才是装进浏览器的那个）
+- 跑测试：`node --test test/tiles.test.js test/analysis.test.js test/protocol.test.js`
 - 模拟预览：`python3 test/preview_check.py`（不需要真开雀魂）
-- 雀魂改版坏了怎么排查：先开雀魂按 F12，在控制台输 `view.DesktopMgr.Inst` 看字段名变了没，改 `src/30-data.js` 里对应的字段，跑 `./build.sh` 重新生成
+- 调试：控制台执行 `localStorage.setItem('shd-debug','1')` 后刷新，对局中会打印每条解码出的动作；`window.__SHD_LOG` 里存最近 300 条记录，可复制出来排查。关掉调试：`localStorage.removeItem('shd-debug')`
+- 雀魂改版坏了怎么排查：先看控制台有没有 `[三麻手牌拆解] 运行异常` / `error` 记录，据此判断是帧格式变了还是动作字段变了，改 `src/20-protocol.js` 的字段号，跑测试和 `./build.sh` 重新生成
+- 协议参考：帧头 `01/02/03`（通知/请求/响应）+ 小端消息号 + 外层 `{name,data}`；对局动作为通知 `lq.ActionPrototype`，`data` 先做固定 XOR 再按动作名解析
