@@ -54,6 +54,7 @@ https://raw.githubusercontent.com/PillPot/sanma-hand-display/main/sanma-hand-dis
 | 现象 | 处理 |
 |------|------|
 | 浮窗不出现 | 确认玩的是国际中文服域名（game.maj-soul.com / game.maj-soul.net）；确认 Tampermonkey 里本脚本处于启用状态；刷新页面；按 F12 看控制台有没有报错 |
+| 篡改猴图标提示「没有访问此页面的权限」 | Chrome 没给扩展网站权限。打开 `chrome://extensions` → 篡改猴「详情」→「网站访问权限」选「在所有网站上」；如果详情页里有「允许用户脚本 / Allow user scripts」开关（要先打开右上角「开发者模式」才显示），也一起打开。设置完把游戏页面关掉重开 |
 | 安装链接打不开 / 一直转圈 | 国内网络访问 GitHub 可能需要代理。也可以手动装：打开 [仓库里的脚本文件](https://github.com/PillPot/sanma-hand-display/blob/main/sanma-hand-display.user.js)，点右上角 Raw，全选复制；点 Tampermonkey 图标 →「添加新脚本」，把模板全删掉、粘贴进去，Ctrl+S 保存 |
 | 提示「当前不是三麻对局」 | 本工具只支持三麻 |
 | 提示「还没拿到座位信息」 | 脚本加载比对局开始晚（比如对局中才装、刷新页面）。退出这局重开一局；如果经常出现，把浏览器彻底关掉重开 |
