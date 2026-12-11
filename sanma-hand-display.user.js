@@ -892,9 +892,17 @@
     }
 
     function saneAction(name, ev) {
-      if (ev.kind === 'unknown') return false;
+      // 不认识的动作（如 ActionMJStart）直接放行，不当作错误
+      if (ev.kind === 'unknown') return true;
       if (name === 'ActionNewRound') return ev.tiles.length >= 13;
-      if (name === 'ActionDealTile' || name === 'ActionDiscardTile') {
+      if (name === 'ActionDealTile') {
+        // 别家摸的牌服务器不告诉客户端（防止偷看），所以 tile 允许缺失
+        return (
+          typeof ev.seat === 'number' &&
+          (ev.tile === undefined || /^[0-9][mpsz]$/.test(ev.tile))
+        );
+      }
+      if (name === 'ActionDiscardTile') {
         return /^[0-9][mpsz]$/.test(String(ev.tile || ''));
       }
       if (name === 'ActionChiPengGang' || name === 'ActionAnGangAddGang') {

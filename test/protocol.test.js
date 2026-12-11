@@ -266,6 +266,15 @@ test('状态机：手牌里出现三麻没有的牌就报错', () => {
   assert.match(e.snapshot().error, /读到手牌外数据/);
 });
 
+test('状态机：别家摸牌不带牌值（服务器隐藏）也不报错', () => {
+  const { e, conn } = authed();
+  feed(e, conn, 'ActionNewRound', newRoundPayload(T13, ['4z'], 0, 0));
+  feed(e, conn, 'ActionDealTile', fNum(1, 0)); // 只带座位，没有 tile
+  feed(e, conn, 'ActionMJStart', new Uint8Array(0)); // 无关动作
+  assert.ok(!e.entries.some((en) => en.type === 'error'));
+  assert.deepStrictEqual(e.snapshot().hand, T13);
+});
+
 test('状态机：无关消息不会误伤状态', () => {
   const { e, conn } = authed();
   e.onFrame(frameNotify('.lq.NotifySomeLobbyThing', fNum(1, 1)), conn);
