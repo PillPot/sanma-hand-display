@@ -158,6 +158,11 @@
     const blocks = result.blocks || [];
     const roundWind = snap.roundWind || 1;
     const seatWind = snap.seatWind || 1;
+    const mySeat = typeof snap.mySeat === 'number' ? snap.mySeat : -1;
+    const turn = mySeat >= 0 && snap.rivers && snap.rivers[mySeat]
+      ? snap.rivers[mySeat].length
+      : 0;
+    const holds = {};
 
     let groups = 0;
     for (const b of blocks) {
@@ -190,7 +195,13 @@
         const num = idx - 26; // 1东 2南 3西 4北 5白 6发 7中
         if (num === 4) continue; // 北：留着拔北
         if (num >= 5) {
-          tier = 2; // 白发中单张
+          // 白发中单张最多留 2 巡：前两巡先不切，之后进入第二优先级
+          if (turn < 2) {
+            holds[key] = true;
+            tier = 6; // 先留，实在没别的才切
+          } else {
+            tier = 2;
+          }
         } else if (num !== roundWind && num !== seatWind) {
           tier = 1; // 客风
         } else {
@@ -209,7 +220,7 @@
 
     items.sort((a, b) => a.tier - b.tier || a.idx - b.idx);
     for (let i = 0; i < items.length; i++) items[i].rank = i + 1;
-    return { items };
+    return { items, holds };
   }
 
   // ---------- 3) 防点炮切牌 ----------
@@ -316,7 +327,7 @@
       items,
       dangerKeys,
       dangerItems,
-      text: items.map((it) => CIRCLED[it.rank - 1] + T.name(it.tile)).join(' → '),
+      text: items.map((it) => T.name(it.tile)).join(' → '),
     };
   }
 
@@ -381,25 +392,27 @@
     });
 
     const defense = defensePlan(snap);
-    const useDefense = defense.active;
+    // 判断要弃和时才切成纯防守；还打算做牌（默听）就保留组牌顺序，只标危险牌
+    const useDefense = riichiInfo.state === 'fold' && defense.active;
 
     const items = useDefense ? defense.items : discard.items;
     const ranks = {};
     for (const it of items) ranks[it.key] = it.rank;
     const danger = {};
-    if (useDefense) for (const k of defense.dangerKeys) danger[k] = true;
+    if (defense.active) for (const k of defense.dangerKeys) danger[k] = true;
 
     return {
       mode: useDefense ? 'defense' : 'normal',
       items,
       ranks,
       danger,
+      holds: discard.holds,
       orderText: items.map((it) => CIRCLED[it.rank - 1] + T.name(it.tile)).join(' → '),
       riichi: riichiInfo,
       defense: {
-        active: useDefense,
-        text: useDefense ? defense.text : '',
-        dangerText: useDefense && defense.dangerItems.length
+        active: defense.active,
+        text: defense.active ? defense.text : '',
+        dangerText: defense.active && defense.dangerItems.length
           ? '危险：' + defense.dangerItems.map((t) => T.name(t)).join('、')
           : '',
         note: defense.note || '',

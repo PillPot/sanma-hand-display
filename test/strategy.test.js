@@ -50,13 +50,24 @@ test('向听：三面子+一搭子+两张散牌是一向听', () => {
 
 test('切牌顺序：客风 → 白发中 → 幺九 → 其他', () => {
   const hand = ['1z', '3z', '5z', '9m', '7p', '2z', '2z', '2p', '3p', '4p', '6s', '7s', '8s'];
-  const r = evaluate(hand);
+  // 自己已经打过 2 张，白发中过了 "先留" 的两巡
+  const r = evaluate(hand, { rivers: [['1m', '9p'], [], [], []] });
   assert.strictEqual(r.ranks['3z'], 1); // 西 = 客风
   assert.strictEqual(r.ranks['5z'], 2); // 白
   assert.strictEqual(r.ranks['9m'], 3); // 幺九
   assert.strictEqual(r.ranks['7p'], 4); // 其他单张
   assert.strictEqual(r.ranks['1z'], 5); // 场风单张排最后
   assert.ok(!r.ranks['2p'] && !r.ranks['6s'] && !r.ranks['2z']);
+});
+
+test('白发中单张：前两巡先留，之后进入第二优先级', () => {
+  const hand = ['1z', '3z', '5z', '9m', '7p', '2z', '2z', '2p', '3p', '4p', '6s', '7s', '8s'];
+  const early = evaluate(hand); // 还没打过牌
+  assert.strictEqual(early.holds['5z'], true);
+  assert.strictEqual(early.ranks['5z'], 5); // 先留，排在最后
+  const later = evaluate(hand, { rivers: [['1m', '9p'], [], [], []] });
+  assert.ok(!later.holds['5z']);
+  assert.strictEqual(later.ranks['5z'], 2);
 });
 
 test('切牌顺序：一/九只算 1万和9万，饼条幺九归其他', () => {
@@ -70,7 +81,7 @@ test('切牌顺序：一/九只算 1万和9万，饼条幺九归其他', () => {
 
 test('嵌张：四组搭子时先不拆', () => {
   const hand = ['2p', '3p', '4p', '5s', '6s', '7s', '9m', '9m', '1s', '3s', '1z', '5z', '7z'];
-  const r = evaluate(hand);
+  const r = evaluate(hand, { rivers: [['1m', '9p'], [], [], []] });
   assert.ok(!r.ranks['1s'], '四组搭子不该拆嵌张');
   assert.ok(!r.ranks['3s']);
   assert.strictEqual(r.ranks['5z'], 1); // 白发中优先
@@ -156,4 +167,17 @@ test('防守：没人立直时不切换', () => {
   const r = evaluate(defenseHand());
   assert.strictEqual(r.mode, 'normal');
   assert.strictEqual(r.defense.active, false);
+});
+
+test('默听：保持组牌顺序，只标危险牌并提供安全顺序参考', () => {
+  // 8m 指示牌 → 9m 是宝牌，手里有两张 → 有宝，判默听
+  const r = evaluate(defenseHand(), {
+    riichi: [false, true, false, false],
+    doraIndicators: ['8m'],
+  });
+  assert.strictEqual(r.riichi.state, 'damaten');
+  assert.strictEqual(r.mode, 'normal'); // 不切成纯防守
+  assert.deepStrictEqual(r.ranks, evaluate(defenseHand()).ranks); // 组牌顺序不变
+  assert.strictEqual(r.danger['2p'], true); // 危险牌照标
+  assert.ok(r.defense.text); // 防守 row 仍有安全顺序参考
 });

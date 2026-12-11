@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         三麻手牌拆解浮窗
 // @namespace    https://github.com/PillPot/
-// @version      0.3.0
+// @version      0.3.1
 // @description  对局中按你的打牌策略提示切牌顺序（客风→白发中→幺九→拆嵌边→其他）、立直判断（可立/默听/弃和）和防守切牌顺序，同时显示手牌拆解、字牌分类、宝牌与已成立的役。
 // @author       PillPot
 // @match        https://game.maj-soul.com/*
@@ -1308,6 +1308,11 @@
     const blocks = result.blocks || [];
     const roundWind = snap.roundWind || 1;
     const seatWind = snap.seatWind || 1;
+    const mySeat = typeof snap.mySeat === 'number' ? snap.mySeat : -1;
+    const turn = mySeat >= 0 && snap.rivers && snap.rivers[mySeat]
+      ? snap.rivers[mySeat].length
+      : 0;
+    const holds = {};
 
     let groups = 0;
     for (const b of blocks) {
@@ -1340,7 +1345,13 @@
         const num = idx - 26; // 1东 2南 3西 4北 5白 6发 7中
         if (num === 4) continue; // 北：留着拔北
         if (num >= 5) {
-          tier = 2; // 白发中单张
+          // 白发中单张最多留 2 巡：前两巡先不切，之后进入第二优先级
+          if (turn < 2) {
+            holds[key] = true;
+            tier = 6; // 先留，实在没别的才切
+          } else {
+            tier = 2;
+          }
         } else if (num !== roundWind && num !== seatWind) {
           tier = 1; // 客风
         } else {
@@ -1359,7 +1370,7 @@
 
     items.sort((a, b) => a.tier - b.tier || a.idx - b.idx);
     for (let i = 0; i < items.length; i++) items[i].rank = i + 1;
-    return { items };
+    return { items, holds };
   }
 
   // ---------- 3) 防点炮切牌 ----------
@@ -1466,7 +1477,7 @@
       items,
       dangerKeys,
       dangerItems,
-      text: items.map((it) => CIRCLED[it.rank - 1] + T.name(it.tile)).join(' → '),
+      text: items.map((it) => T.name(it.tile)).join(' → '),
     };
   }
 
@@ -1531,25 +1542,27 @@
     });
 
     const defense = defensePlan(snap);
-    const useDefense = defense.active;
+    // 判断要弃和时才切成纯防守；还打算做牌（默听）就保留组牌顺序，只标危险牌
+    const useDefense = riichiInfo.state === 'fold' && defense.active;
 
     const items = useDefense ? defense.items : discard.items;
     const ranks = {};
     for (const it of items) ranks[it.key] = it.rank;
     const danger = {};
-    if (useDefense) for (const k of defense.dangerKeys) danger[k] = true;
+    if (defense.active) for (const k of defense.dangerKeys) danger[k] = true;
 
     return {
       mode: useDefense ? 'defense' : 'normal',
       items,
       ranks,
       danger,
+      holds: discard.holds,
       orderText: items.map((it) => CIRCLED[it.rank - 1] + T.name(it.tile)).join(' → '),
       riichi: riichiInfo,
       defense: {
-        active: useDefense,
-        text: useDefense ? defense.text : '',
-        dangerText: useDefense && defense.dangerItems.length
+        active: defense.active,
+        text: defense.active ? defense.text : '',
+        dangerText: defense.active && defense.dangerItems.length
           ? '危险：' + defense.dangerItems.map((t) => T.name(t)).join('、')
           : '',
         note: defense.note || '',
@@ -1582,7 +1595,7 @@
   font: 13px/1.65 "PingFang SC", "Microsoft YaHei", sans-serif;
   text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 0 5px rgba(0,0,0,0.9);
   user-select: none;
-  max-width: 340px;
+  max-width: 430px;
 }
 #shd-title {
   cursor: move; font-weight: 700; font-size: 14px; letter-spacing: 1px;
@@ -1702,11 +1715,16 @@
     const name = T.name(t);
     const key = rankKey(t);
     if (!strat || !key) return name;
-    if (strat.danger && strat.danger[key]) return name + '⚠';
-    if (strat.ranks && strat.ranks[key]) return name + CIRCLED[strat.ranks[key] - 1];
-    if (strat.mode === 'normal' && strat.riichi && strat.riichi.discardKey === key) return name + '立';
-    return name;
+    let label = name;
+    if (strat.ranks && strat.ranks[key]) label += CIRCLED[strat.ranks[key] - 1];
+    if (strat.danger && strat.danger[key]) label += '⚠';
+    if (strat.riichi && strat.riichi.state === 'ready' && strat.riichi.discardKey === key) label += '立';
+    return label;
   }
+
+  const HONOR_TILES = {
+    '东': '1z', '南': '2z', '西': '3z', '北': '4z', '白': '5z', '发': '6z', '中': '7z',
+  };
 
   const TYPE_LABELS = {
     mentsu: '面子',
@@ -1763,7 +1781,9 @@
     if (result.honorTags.length) {
       const { rowDiv } = row('字牌');
       for (const t of result.honorTags) {
-        rowDiv.appendChild(chip(t.name + '·' + t.tag, 'shd-chip-honor'));
+        const key = HONOR_TILES[t.name];
+        const hint = strat && strat.holds && key && strat.holds[key] ? '·先留' : '';
+        rowDiv.appendChild(chip(t.name + '·' + t.tag + hint, 'shd-chip-honor'));
       }
       body.appendChild(rowDiv);
     }
@@ -1812,8 +1832,13 @@
     // 防守状态
     if (strat) {
       const { rowDiv } = row('防守');
-      if (strat.defense && strat.defense.active) {
-        rowDiv.appendChild(textSpan('已切换（有人立直）', 'shd-strategy'));
+      if (strat.mode === 'defense') {
+        rowDiv.appendChild(textSpan('已切换（弃和）', 'shd-strategy'));
+        if (strat.defense.dangerText) {
+          rowDiv.appendChild(textSpan('  ' + strat.defense.dangerText, 'shd-error'));
+        }
+      } else if (strat.defense && strat.defense.active) {
+        rowDiv.appendChild(textSpan('有人立直 · 安全：' + strat.defense.text, 'shd-strategy'));
         if (strat.defense.dangerText) {
           rowDiv.appendChild(textSpan('  ' + strat.defense.dangerText, 'shd-error'));
         }

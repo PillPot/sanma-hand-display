@@ -17,7 +17,7 @@
   font: 13px/1.65 "PingFang SC", "Microsoft YaHei", sans-serif;
   text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 0 5px rgba(0,0,0,0.9);
   user-select: none;
-  max-width: 340px;
+  max-width: 430px;
 }
 #shd-title {
   cursor: move; font-weight: 700; font-size: 14px; letter-spacing: 1px;
@@ -137,11 +137,16 @@
     const name = T.name(t);
     const key = rankKey(t);
     if (!strat || !key) return name;
-    if (strat.danger && strat.danger[key]) return name + '⚠';
-    if (strat.ranks && strat.ranks[key]) return name + CIRCLED[strat.ranks[key] - 1];
-    if (strat.mode === 'normal' && strat.riichi && strat.riichi.discardKey === key) return name + '立';
-    return name;
+    let label = name;
+    if (strat.ranks && strat.ranks[key]) label += CIRCLED[strat.ranks[key] - 1];
+    if (strat.danger && strat.danger[key]) label += '⚠';
+    if (strat.riichi && strat.riichi.state === 'ready' && strat.riichi.discardKey === key) label += '立';
+    return label;
   }
+
+  const HONOR_TILES = {
+    '东': '1z', '南': '2z', '西': '3z', '北': '4z', '白': '5z', '发': '6z', '中': '7z',
+  };
 
   const TYPE_LABELS = {
     mentsu: '面子',
@@ -198,7 +203,9 @@
     if (result.honorTags.length) {
       const { rowDiv } = row('字牌');
       for (const t of result.honorTags) {
-        rowDiv.appendChild(chip(t.name + '·' + t.tag, 'shd-chip-honor'));
+        const key = HONOR_TILES[t.name];
+        const hint = strat && strat.holds && key && strat.holds[key] ? '·先留' : '';
+        rowDiv.appendChild(chip(t.name + '·' + t.tag + hint, 'shd-chip-honor'));
       }
       body.appendChild(rowDiv);
     }
@@ -247,8 +254,13 @@
     // 防守状态
     if (strat) {
       const { rowDiv } = row('防守');
-      if (strat.defense && strat.defense.active) {
-        rowDiv.appendChild(textSpan('已切换（有人立直）', 'shd-strategy'));
+      if (strat.mode === 'defense') {
+        rowDiv.appendChild(textSpan('已切换（弃和）', 'shd-strategy'));
+        if (strat.defense.dangerText) {
+          rowDiv.appendChild(textSpan('  ' + strat.defense.dangerText, 'shd-error'));
+        }
+      } else if (strat.defense && strat.defense.active) {
+        rowDiv.appendChild(textSpan('有人立直 · 安全：' + strat.defense.text, 'shd-strategy'));
         if (strat.defense.dangerText) {
           rowDiv.appendChild(textSpan('  ' + strat.defense.dangerText, 'shd-error'));
         }
