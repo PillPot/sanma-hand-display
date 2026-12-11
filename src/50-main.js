@@ -24,7 +24,8 @@
       if (key === lastKey) return;
       lastKey = key;
       const result = global.SanmaAnalysis.analyze(snap);
-      global.SanmaUI.render(result, snap);
+      const strat = global.SanmaStrategy ? global.SanmaStrategy.evaluate(snap, result) : null;
+      global.SanmaUI.render(result, snap, strat);
     } catch (e) {
       console.warn('[三麻手牌拆解] 运行异常：', e);
       global.SanmaUI.showError();

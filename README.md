@@ -1,8 +1,8 @@
 # 三麻手牌拆解浮窗
 
-雀魂（国际中文服）三麻专用的浏览器油猴脚本。对局中在屏幕左上角显示一个浮窗，实时把自家手牌拆开给你看：哪些是面子、对子、两面、嵌张、边张、单张，字牌各是什么风/役，宝牌有几张，已经成立了哪些役。
+雀魂（国际中文服）三麻专用的浏览器油猴脚本。对局中在屏幕左上角显示一个浮窗：按你自己的打牌策略排好切牌顺序，提示立直该不该立、防守时先打什么，同时把自家手牌拆开给你看（面子/对子/两面/嵌张/边张/单张），字牌各是什么风/役，宝牌几张，已成立哪些役。
 
-**只看信息，不给建议。** 打哪张，你自己定。
+所有顺序都只按预设规则排，不做 AI 推荐。规则可以改，怎么打你自己定。
 
 ## 适用环境
 
@@ -43,6 +43,14 @@ https://raw.githubusercontent.com/PillPot/sanma-hand-display/main/sanma-hand-dis
 
 ## 浮窗里显示什么
 
+- **切牌顺序**：按你的规则排号，手牌上标 ①②③，数字越小越先切。优先级：
+  1. 客风
+  2. 白发中单张（最多留 2 巡）
+  3. 一/九单张（只算 1 万、9 万；饼条的幺九归「其他」）
+  4. 拆嵌张/边张（手里凑满 5 组搭子才开始拆）
+  5. 其他
+- **立直判断**：没人立直、且听牌 → 「可立直」（无役也立）；有人先立直时，无役无宝 → 「弃和」，有役或宝牌 → 「默听」
+- **防守切牌**：有人立直后自动切换。安全顺序：立直者打过的牌（现物）→ 字牌（后期一直没露面的字标 ⚠）→ 一/九（只算 1 万、9 万）→ 筋 → 其他（最好别切，标 ⚠）
 - **拆解块**：面子（顺子/刻子）、对子、两面、嵌张（会提示缺哪张）、边张、单张。成型的面子和对子带底色高亮
 - **字牌标注**：中发白标「役」，场风、自风、客风分开标，北标「可拔」
 - **宝牌**：总数 + 明细（指示牌命中几张 / 红宝几张 / 拔北几张）
@@ -72,8 +80,8 @@ https://raw.githubusercontent.com/PillPot/sanma-hand-display/main/sanma-hand-dis
 ## 开发说明（给以后维护的自己）
 
 - **数据从哪来**：新版雀魂是 WebGL 客户端，页面内部对象读不到。脚本在页面最早阶段（`document-start`）接管 `window.WebSocket`，旁听对局消息流，按 liqi 协议解码。只读消息：不发送、不修改任何游戏数据
-- **代码结构**：`src/` 里是源码（tiles 牌值 / analysis 拆解算法 / 20-protocol 帧与协议解码 / 30-data WebSocket 拦截与对局状态机 / 40-ui 浮窗 / 50-main 主循环），`build.sh` 把它们拼成单文件 `sanma-hand-display.user.js`（拼完的文件才是装进浏览器的那个）
-- **跑测试**：`node --test test/tiles.test.js test/analysis.test.js test/protocol.test.js`
+- **代码结构**：`src/` 里是源码（tiles 牌值 / analysis 拆解算法 / 20-protocol 帧与协议解码 / 30-data WebSocket 拦截与对局状态机 / 35-strategy 打牌策略 / 40-ui 浮窗 / 50-main 主循环），`build.sh` 把它们拼成单文件 `sanma-hand-display.user.js`（拼完的文件才是装进浏览器的那个）
+- **跑测试**：`node --test test/tiles.test.js test/analysis.test.js test/protocol.test.js test/strategy.test.js`
 - **真机联调**：`python3 test/live_monitor.py`（用 `/tmp/shd-profile` 的登录状态开受控浏览器，注入最新脚本，状态写到 `/tmp/shd-status.json`）
 - **调试**：对局中在 F12 控制台执行 `localStorage.setItem('shd-debug','1')` 后刷新，控制台会打印每条解码出的动作；`window.__SHD_LOG` 存最近 300 条记录，可 `copy(JSON.stringify(__SHD_LOG))` 复制出来排查。关掉调试：`localStorage.removeItem('shd-debug')`
 - **雀魂改版坏了怎么排查**：先看控制台有没有 `[三麻手牌拆解]` 的 error 记录，据此判断是帧格式变了还是动作字段变了，改 `src/20-protocol.js` 的字段号，跑测试和 `./build.sh` 重新生成

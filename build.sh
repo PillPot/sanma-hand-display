@@ -9,6 +9,7 @@ cat src/00-header.js \
     src/analysis.js \
     src/20-protocol.js \
     src/30-data.js \
+    src/35-strategy.js \
     src/40-ui.js \
     src/50-main.js \
     > "$OUT"

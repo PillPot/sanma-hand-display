@@ -37,6 +37,12 @@
       melds: [],
       kita: 0,
       doraIndicators: [],
+      // 全场可见信息（策略层要用）：每家牌河、立直状态、可见副露、拔北数、余牌
+      rivers: [[], [], [], []],
+      riichi: [false, false, false, false],
+      meldsBySeat: [[], [], [], []],
+      kitaBySeat: [0, 0, 0, 0],
+      wallLeft: null,
       lastError: null,
     };
 
@@ -128,6 +134,11 @@
           state.kita = 0;
           state.doraIndicators = (ev.doras || []).slice();
           state.roundWind = (ev.chang || 0) + 1;
+          state.rivers = [[], [], [], []];
+          state.riichi = [false, false, false, false];
+          state.meldsBySeat = [[], [], [], []];
+          state.kitaBySeat = [0, 0, 0, 0];
+          state.wallLeft = null;
           if (state.mySeat !== null) {
             state.seatWind = ((state.mySeat - (ev.ju || 0) + 3) % 3) + 1;
           }
@@ -136,23 +147,35 @@
 
         case 'dealTile':
           mergeDoras(ev.doras);
+          if (typeof ev.left === 'number') state.wallLeft = ev.left;
           if (ev.tile && ev.seat === state.mySeat) state.hand.push(ev.tile);
           break;
 
         case 'discardTile':
           mergeDoras(ev.doras);
+          if (ev.tile && typeof ev.seat === 'number' && state.rivers[ev.seat]) {
+            state.rivers[ev.seat].push(ev.tile);
+          }
+          if ((ev.isLiqi || ev.isWLiqi) && typeof ev.seat === 'number') {
+            state.riichi[ev.seat] = true;
+          }
           if (ev.tile && ev.seat === state.mySeat) removeOne(ev.tile);
           break;
 
         case 'chiPengGang':
           // actionType：0=吃（三麻没有） 1=碰 2=大明杠
-          if (ev.seat === state.mySeat && ev.tiles && ev.tiles.length) {
-            if (ev.actionType === 1) {
-              removeRank(ev.tiles[0], 2);
-              state.melds.push(ev.tiles.slice());
-            } else if (ev.actionType === 2) {
-              removeRank(ev.tiles[0], 3);
-              state.melds.push(ev.tiles.slice());
+          if (typeof ev.seat === 'number' && ev.tiles && ev.tiles.length) {
+            if (ev.seat === state.mySeat) {
+              if (ev.actionType === 1) {
+                removeRank(ev.tiles[0], 2);
+                state.melds.push(ev.tiles.slice());
+              } else if (ev.actionType === 2) {
+                removeRank(ev.tiles[0], 3);
+                state.melds.push(ev.tiles.slice());
+              }
+            } else if (state.meldsBySeat[ev.seat]) {
+              // 别家的碰/大明杠是明牌，记下来给策略层算安全牌
+              state.meldsBySeat[ev.seat].push(ev.tiles.slice());
             }
           }
           break;
@@ -161,8 +184,9 @@
           // 暗杠 in 手里有 4 张；加杠 in 手里有 1 张、场上已有碰。
           // 不依赖 type 字段的取值（各家资料对 2/3 的解释不一致），按手牌张数判断。
           mergeDoras(ev.doras);
-          if (ev.seat === state.mySeat && ev.tiles && ev.tiles.length) {
-            const tile = ev.tiles[0];
+          if (typeof ev.seat !== 'number' || !ev.tiles || !ev.tiles.length) break;
+          const tile = ev.tiles[0];
+          if (ev.seat === state.mySeat) {
             if (copiesInHand(tile) >= 4) {
               const removed = removeRank(tile, 4);
               state.melds.push(removed.length === 4 ? removed : [tile, tile, tile, tile]);
@@ -173,16 +197,22 @@
               if (meld) meld.push(tile);
               else state.melds.push([tile, tile, tile, tile]);
             }
+          } else if (state.meldsBySeat[ev.seat]) {
+            // 别家：type 2 按社区资料是加杠（明牌一张），type 3 是暗杠（看不见，不记）
+            if (ev.actionType === 2) {
+              const rank = tileRank(tile);
+              const meld = state.meldsBySeat[ev.seat].find((g) => tileRank(g[0]) === rank);
+              if (meld) meld.push(tile);
+            }
           }
           break;
         }
 
         case 'baBei':
           mergeDoras(ev.doras);
-          if (ev.seat === state.mySeat) {
-            removeRank('4z', 1);
-            state.kita += 1;
-          }
+          if (typeof ev.seat !== 'number') break;
+          state.kitaBySeat[ev.seat] += 1;
+          if (ev.seat === state.mySeat) removeRank('4z', 1);
           break;
 
         case 'end':
@@ -343,13 +373,24 @@
         if (!ok) return { error: '读到手牌外数据：' + t };
       }
 
+      const mySeat = state.mySeat;
+      const meldsBySeat = state.meldsBySeat.map((g) => g.map((m) => m.slice()));
+      if (mySeat !== null) meldsBySeat[mySeat] = state.melds.map((g) => g.slice());
+
       return {
         hand: state.hand.slice(),
         melds: state.melds.map((g) => g.slice()),
-        kita: state.kita,
+        kita: mySeat !== null ? state.kitaBySeat[mySeat] : 0,
         doraIndicators: state.doraIndicators.slice(),
         roundWind: state.roundWind,
         seatWind: state.seatWind,
+        // 下面这些给策略层用
+        mySeat,
+        rivers: state.rivers.map((r) => r.slice()),
+        riichi: state.riichi.slice(),
+        meldsBySeat,
+        kitaBySeat: state.kitaBySeat.slice(),
+        wallLeft: state.wallLeft,
       };
     }
 

@@ -225,6 +225,7 @@
           kind: 'dealTile',
           seat: firstNum(f, 1),
           tile: firstTile(f, 2),
+          left: firstNum(f, 3),
           doras: tileListOf(f, 6),
         };
       case 'ActionDiscardTile':
@@ -234,6 +235,7 @@
           tile: firstTile(f, 2),
           isLiqi: firstNum(f, 3) === 1,
           moqie: firstNum(f, 5) === 1,
+          isWLiqi: firstNum(f, 9) === 1,
           doras: tileListOf(f, 8),
         };
       case 'ActionChiPengGang':

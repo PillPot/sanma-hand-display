@@ -24,10 +24,11 @@
   border-bottom: 1px solid rgba(255,255,255,0.2); margin-bottom: 4px; padding-bottom: 2px;
 }
 .shd-row { display: flex; align-items: baseline; gap: 6px; }
-.shd-label { color: #ffd75e; font-weight: 600; min-width: 3em; text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000; }
+.shd-label { color: #ffd75e; font-weight: 600; min-width: 4.2em; white-space: nowrap; text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000; }
 .shd-chip {
   display: inline-block; margin: 1px 3px 1px 0; padding: 0 5px;
   border-radius: 4px; border: 1px solid rgba(255,255,255,0.35);
+  white-space: nowrap;
 }
 .shd-chip-mentsu { background: rgba(230, 176, 44, 0.55); border-color: rgba(255, 215, 94, 0.8); font-weight: 600; }
 .shd-chip-pair { background: rgba(72, 140, 255, 0.45); border-color: rgba(120, 170, 255, 0.8); }
@@ -37,6 +38,8 @@
 .shd-dora { color: #ff9e6d; font-weight: 700; }
 .shd-yaku { color: #9dffa8; }
 .shd-error { color: #ff8080; font-weight: 600; }
+.shd-strategy { color: #9fd2ff; font-weight: 600; }
+.shd-chip-danger { background: rgba(255, 70, 70, 0.18); border-color: #ff6b6b; color: #ffb3b3; }
 `;
 
   let panel = null;
@@ -121,6 +124,25 @@
     return s;
   }
 
+  const CIRCLED = [];
+  for (let i = 0; i < 20; i++) CIRCLED.push(String.fromCharCode(0x2460 + i));
+
+  // 红宝并入普通五，和策略层的键一致
+  function rankKey(t) {
+    const m = /^(\d)([mpsz])$/.exec(String(t || ''));
+    return m ? (m[1] === '0' ? '5' : m[1]) + m[2] : null;
+  }
+
+  function tileLabel(t, strat) {
+    const name = T.name(t);
+    const key = rankKey(t);
+    if (!strat || !key) return name;
+    if (strat.danger && strat.danger[key]) return name + '⚠';
+    if (strat.ranks && strat.ranks[key]) return name + CIRCLED[strat.ranks[key] - 1];
+    if (strat.mode === 'normal' && strat.riichi && strat.riichi.discardKey === key) return name + '立';
+    return name;
+  }
+
   const TYPE_LABELS = {
     mentsu: '面子',
     pair: '对子',
@@ -131,10 +153,17 @@
   };
   const TYPE_ORDER = ['mentsu', 'pair', 'ryanmen', 'kanchan', 'penchan', 'single'];
 
-  function render(result, snap) {
+  function render(result, snap, strat) {
     ensurePanel();
     panel.style.display = 'block';
     body.textContent = '';
+
+    // 切牌顺序 / 防守切牌（有人立直时自动切换成防守顺序）
+    if (strat) {
+      const { rowDiv } = row(strat.mode === 'defense' ? '防守切牌' : '切牌顺序');
+      rowDiv.appendChild(textSpan(strat.orderText || '—', 'shd-strategy'));
+      body.appendChild(rowDiv);
+    }
 
     // 按类型分组的搭子块
     const byType = {};
@@ -150,6 +179,8 @@
         if (type === 'mentsu') chipClass = 'shd-chip-mentsu';
         else if (type === 'pair') chipClass = 'shd-chip-pair';
         else if (type === 'single') chipClass = 'shd-chip-single';
+        const isDanger = !!(strat && strat.danger && b.tiles.some((t) => strat.danger[rankKey(t)]));
+        if (isDanger) chipClass += ' shd-chip-danger';
         let suffix = '';
         if (b.meld) suffix = '·副露';
         if (type === 'kanchan') {
@@ -158,7 +189,7 @@
           const missing = nums[0] + 1;
           suffix = (suffix ? suffix + ' ' : '') + '（缺' + missing + '）';
         }
-        rowDiv.appendChild(chip(b.tiles.map(T.name).join(' '), chipClass, suffix));
+        rowDiv.appendChild(chip(b.tiles.map((t) => tileLabel(t, strat)).join(' '), chipClass, suffix));
       }
       body.appendChild(rowDiv);
     }
@@ -200,6 +231,35 @@
       'shd-dim'
     ));
     body.appendChild(statRow);
+
+    // 立直判断
+    if (strat && strat.riichi) {
+      const { rowDiv } = row('立直');
+      const state = strat.riichi.state;
+      const cls = state === 'fold' ? 'shd-error'
+        : state === 'ready' ? 'shd-yaku'
+        : state === 'damaten' ? 'shd-strategy'
+        : 'shd-dim';
+      rowDiv.appendChild(textSpan(strat.riichi.text, cls));
+      body.appendChild(rowDiv);
+    }
+
+    // 防守状态
+    if (strat) {
+      const { rowDiv } = row('防守');
+      if (strat.defense && strat.defense.active) {
+        rowDiv.appendChild(textSpan('已切换（有人立直）', 'shd-strategy'));
+        if (strat.defense.dangerText) {
+          rowDiv.appendChild(textSpan('  ' + strat.defense.dangerText, 'shd-error'));
+        }
+      } else {
+        rowDiv.appendChild(textSpan(
+          (strat.defense && strat.defense.note) || '未触发（没人立直）',
+          'shd-dim'
+        ));
+      }
+      body.appendChild(rowDiv);
+    }
   }
 
   function hide() {

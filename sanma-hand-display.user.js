@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         三麻手牌拆解浮窗
 // @namespace    https://github.com/PillPot/
-// @version      0.2.0
-// @description  对局中实时显示自家手牌的搭子拆解（面子/对子/两面/嵌张/边张/单张）、字牌分类、宝牌数与已成立的役。只显示信息，不给任何切牌建议。
+// @version      0.3.0
+// @description  对局中按你的打牌策略提示切牌顺序（客风→白发中→幺九→拆嵌边→其他）、立直判断（可立/默听/弃和）和防守切牌顺序，同时显示手牌拆解、字牌分类、宝牌与已成立的役。
 // @author       PillPot
 // @match        https://game.maj-soul.com/*
 // @match        https://game.maj-soul.net/*
@@ -625,6 +625,7 @@
           kind: 'dealTile',
           seat: firstNum(f, 1),
           tile: firstTile(f, 2),
+          left: firstNum(f, 3),
           doras: tileListOf(f, 6),
         };
       case 'ActionDiscardTile':
@@ -634,6 +635,7 @@
           tile: firstTile(f, 2),
           isLiqi: firstNum(f, 3) === 1,
           moqie: firstNum(f, 5) === 1,
+          isWLiqi: firstNum(f, 9) === 1,
           doras: tileListOf(f, 8),
         };
       case 'ActionChiPengGang':
@@ -718,6 +720,12 @@
       melds: [],
       kita: 0,
       doraIndicators: [],
+      // 全场可见信息（策略层要用）：每家牌河、立直状态、可见副露、拔北数、余牌
+      rivers: [[], [], [], []],
+      riichi: [false, false, false, false],
+      meldsBySeat: [[], [], [], []],
+      kitaBySeat: [0, 0, 0, 0],
+      wallLeft: null,
       lastError: null,
     };
 
@@ -809,6 +817,11 @@
           state.kita = 0;
           state.doraIndicators = (ev.doras || []).slice();
           state.roundWind = (ev.chang || 0) + 1;
+          state.rivers = [[], [], [], []];
+          state.riichi = [false, false, false, false];
+          state.meldsBySeat = [[], [], [], []];
+          state.kitaBySeat = [0, 0, 0, 0];
+          state.wallLeft = null;
           if (state.mySeat !== null) {
             state.seatWind = ((state.mySeat - (ev.ju || 0) + 3) % 3) + 1;
           }
@@ -817,23 +830,35 @@
 
         case 'dealTile':
           mergeDoras(ev.doras);
+          if (typeof ev.left === 'number') state.wallLeft = ev.left;
           if (ev.tile && ev.seat === state.mySeat) state.hand.push(ev.tile);
           break;
 
         case 'discardTile':
           mergeDoras(ev.doras);
+          if (ev.tile && typeof ev.seat === 'number' && state.rivers[ev.seat]) {
+            state.rivers[ev.seat].push(ev.tile);
+          }
+          if ((ev.isLiqi || ev.isWLiqi) && typeof ev.seat === 'number') {
+            state.riichi[ev.seat] = true;
+          }
           if (ev.tile && ev.seat === state.mySeat) removeOne(ev.tile);
           break;
 
         case 'chiPengGang':
           // actionType：0=吃（三麻没有） 1=碰 2=大明杠
-          if (ev.seat === state.mySeat && ev.tiles && ev.tiles.length) {
-            if (ev.actionType === 1) {
-              removeRank(ev.tiles[0], 2);
-              state.melds.push(ev.tiles.slice());
-            } else if (ev.actionType === 2) {
-              removeRank(ev.tiles[0], 3);
-              state.melds.push(ev.tiles.slice());
+          if (typeof ev.seat === 'number' && ev.tiles && ev.tiles.length) {
+            if (ev.seat === state.mySeat) {
+              if (ev.actionType === 1) {
+                removeRank(ev.tiles[0], 2);
+                state.melds.push(ev.tiles.slice());
+              } else if (ev.actionType === 2) {
+                removeRank(ev.tiles[0], 3);
+                state.melds.push(ev.tiles.slice());
+              }
+            } else if (state.meldsBySeat[ev.seat]) {
+              // 别家的碰/大明杠是明牌，记下来给策略层算安全牌
+              state.meldsBySeat[ev.seat].push(ev.tiles.slice());
             }
           }
           break;
@@ -842,8 +867,9 @@
           // 暗杠 in 手里有 4 张；加杠 in 手里有 1 张、场上已有碰。
           // 不依赖 type 字段的取值（各家资料对 2/3 的解释不一致），按手牌张数判断。
           mergeDoras(ev.doras);
-          if (ev.seat === state.mySeat && ev.tiles && ev.tiles.length) {
-            const tile = ev.tiles[0];
+          if (typeof ev.seat !== 'number' || !ev.tiles || !ev.tiles.length) break;
+          const tile = ev.tiles[0];
+          if (ev.seat === state.mySeat) {
             if (copiesInHand(tile) >= 4) {
               const removed = removeRank(tile, 4);
               state.melds.push(removed.length === 4 ? removed : [tile, tile, tile, tile]);
@@ -854,16 +880,22 @@
               if (meld) meld.push(tile);
               else state.melds.push([tile, tile, tile, tile]);
             }
+          } else if (state.meldsBySeat[ev.seat]) {
+            // 别家：type 2 按社区资料是加杠（明牌一张），type 3 是暗杠（看不见，不记）
+            if (ev.actionType === 2) {
+              const rank = tileRank(tile);
+              const meld = state.meldsBySeat[ev.seat].find((g) => tileRank(g[0]) === rank);
+              if (meld) meld.push(tile);
+            }
           }
           break;
         }
 
         case 'baBei':
           mergeDoras(ev.doras);
-          if (ev.seat === state.mySeat) {
-            removeRank('4z', 1);
-            state.kita += 1;
-          }
+          if (typeof ev.seat !== 'number') break;
+          state.kitaBySeat[ev.seat] += 1;
+          if (ev.seat === state.mySeat) removeRank('4z', 1);
           break;
 
         case 'end':
@@ -1024,13 +1056,24 @@
         if (!ok) return { error: '读到手牌外数据：' + t };
       }
 
+      const mySeat = state.mySeat;
+      const meldsBySeat = state.meldsBySeat.map((g) => g.map((m) => m.slice()));
+      if (mySeat !== null) meldsBySeat[mySeat] = state.melds.map((g) => g.slice());
+
       return {
         hand: state.hand.slice(),
         melds: state.melds.map((g) => g.slice()),
-        kita: state.kita,
+        kita: mySeat !== null ? state.kitaBySeat[mySeat] : 0,
         doraIndicators: state.doraIndicators.slice(),
         roundWind: state.roundWind,
         seatWind: state.seatWind,
+        // 下面这些给策略层用
+        mySeat,
+        rivers: state.rivers.map((r) => r.slice()),
+        riichi: state.riichi.slice(),
+        meldsBySeat,
+        kitaBySeat: state.kitaBySeat.slice(),
+        wallLeft: state.wallLeft,
       };
     }
 
@@ -1105,6 +1148,421 @@
     if (typeof module !== 'undefined' && module.exports) module.exports = { createEngine };
   }
 })(typeof window !== 'undefined' ? window : globalThis);
+// 策略层：按你的打牌策略，把数据层的 snapshot 翻译成浮窗提示（纯逻辑，不依赖浏览器）。
+//
+// 规则：
+// 1) 组切牌优先级：客风 → 白发中单张（最多留 2 巡）→ 一/九单张 → 拆嵌/边（5 组搭子才开始拆）→ 其他
+// 2) 立直：没人立直时，听牌就可以立（无役也立）；有人先立直后，无役无宝弃和，有役/宝默听
+// 3) 防点炮切牌：立直者牌河（现物）→ 字牌（后期迟迟不露面的字要小心）→ 一/九 → 筋 → 其他
+(function (global) {
+  'use strict';
+
+  const T =
+    typeof window !== 'undefined' && window.SanmaTiles
+      ? window.SanmaTiles
+      : require('./tiles.js');
+
+  const CIRCLED = [];
+  for (let i = 0; i < 20; i++) CIRCLED.push(String.fromCharCode(0x2460 + i));
+
+  function tileOfIdx(i) {
+    if (i >= 27) return (i - 26) + 'z';
+    return (i % 9 + 1) + 'mps'[(i / 9) | 0];
+  }
+
+  // 红宝并入普通五
+  function rankKey(tile) {
+    const m = /^(\d)([mpsz])$/.exec(String(tile || ''));
+    if (!m) return null;
+    return (m[1] === '0' ? '5' : m[1]) + m[2];
+  }
+
+  // 三麻没有 2 万-8 万
+  function sanmaIdxOk(i) {
+    return !(i >= 1 && i <= 7);
+  }
+
+  // 标准型向听数：-1=和牌，0=听牌
+  function shanten(counts, meldCount) {
+    let best = 8;
+    const c = counts.slice();
+
+    function consider(sets, taatsu, head) {
+      const m = sets + meldCount;
+      let t = taatsu;
+      if (m + t > 4) t = 4 - m;
+      if (t < 0) t = 0;
+      const s = 8 - 2 * m - t - (head ? 1 : 0);
+      if (s < best) best = s;
+    }
+
+    function dfs(i, sets, taatsu, head) {
+      if (i >= 34) {
+        consider(sets, taatsu, head);
+        return;
+      }
+      if (c[i] === 0) {
+        dfs(i + 1, sets, taatsu, head);
+        return;
+      }
+      // 刻子
+      if (c[i] >= 3) {
+        c[i] -= 3;
+        dfs(i, sets + 1, taatsu, head);
+        c[i] += 3;
+      }
+      // 顺子
+      if (i < 27 && i % 9 <= 6 && c[i + 1] > 0 && c[i + 2] > 0) {
+        c[i]--;
+        c[i + 1]--;
+        c[i + 2]--;
+        dfs(i, sets + 1, taatsu, head);
+        c[i]++;
+        c[i + 1]++;
+        c[i + 2]++;
+      }
+      // 对子：可当搭子，也可当雀头
+      if (c[i] >= 2) {
+        c[i] -= 2;
+        dfs(i, sets, taatsu + 1, head);
+        if (!head) dfs(i, sets, taatsu, true);
+        c[i] += 2;
+      }
+      // 两面 / 边张
+      if (i < 27 && i % 9 <= 7 && c[i + 1] > 0) {
+        c[i]--;
+        c[i + 1]--;
+        dfs(i, sets, taatsu + 1, head);
+        c[i]++;
+        c[i + 1]++;
+      }
+      // 嵌张
+      if (i < 27 && i % 9 <= 6 && c[i + 2] > 0) {
+        c[i]--;
+        c[i + 2]--;
+        dfs(i, sets, taatsu + 1, head);
+        c[i]++;
+        c[i + 2]++;
+      }
+      // 跳过一张
+      c[i]--;
+      dfs(i, sets, taatsu, head);
+      c[i]++;
+    }
+
+    dfs(0, 0, 0, false);
+    return best;
+  }
+
+  // 13 张手牌听哪些牌
+  function waits(counts13, meldCount) {
+    const c = counts13.slice();
+    const out = [];
+    for (let i = 0; i < 34; i++) {
+      if (!sanmaIdxOk(i) || c[i] >= 4) continue;
+      c[i]++;
+      if (shanten(c, meldCount) < 0) out.push(tileOfIdx(i));
+      c[i]--;
+    }
+    return out;
+  }
+
+  // 当前手牌能否通过切一张进入听牌
+  function tenpaiInfo(counts, meldCount, total) {
+    const c = counts.slice();
+    if (total % 3 === 2) {
+      // 14 张（刚摸牌）：试切每一张
+      let best = null;
+      for (let i = 0; i < 34; i++) {
+        if (!c[i]) continue;
+        c[i]--;
+        if (shanten(c, meldCount) === 0) {
+          const w = waits(c, meldCount);
+          if (!best || w.length > best.waits.length) best = { idx: i, waits: w };
+        }
+        c[i]++;
+      }
+      return best;
+    }
+    if (total % 3 === 1) {
+      // 13 张（自己回合已结束）
+      if (shanten(c, meldCount) === 0) return { idx: -1, waits: waits(c, meldCount) };
+      return null;
+    }
+    return null;
+  }
+
+  function shantenText(n) {
+    if (n < 0) return '和牌';
+    if (n === 0) return '听牌';
+    if (n === 1) return '一向听';
+    if (n === 2) return '两向听';
+    return n + '向听';
+  }
+
+  // ---------- 1) 组切牌优先级 ----------
+
+  function discardPlan(snap, result) {
+    const hand = snap.hand || [];
+    const counts = T.toCounts(hand);
+    const blocks = result.blocks || [];
+    const roundWind = snap.roundWind || 1;
+    const seatWind = snap.seatWind || 1;
+
+    let groups = 0;
+    for (const b of blocks) {
+      if (b.type === 'mentsu' || b.type === 'pair' || b.type === 'ryanmen' ||
+          b.type === 'kanchan' || b.type === 'penchan') groups++;
+    }
+    const canBreakWeak = groups >= 5;
+
+    function blockOf(idx) {
+      for (const b of blocks) {
+        if (b.meld) continue;
+        if (b.tiles.some((t) => T.index(t) === idx)) return b;
+      }
+      return null;
+    }
+
+    const items = [];
+    for (let idx = 0; idx < 34; idx++) {
+      if (!counts[idx]) continue;
+      const b = blockOf(idx);
+      const tile = tileOfIdx(idx);
+      const key = rankKey(tile);
+      let tier;
+
+      const weakBlock = !!b && (b.type === 'kanchan' || b.type === 'penchan');
+      if (b && (b.type === 'mentsu' || b.type === 'pair' || b.type === 'ryanmen')) continue; // 成型/两面：留
+      if (weakBlock && !canBreakWeak) continue; // 搭子不够多：先不拆嵌/边
+
+      if (idx >= 27) {
+        const num = idx - 26; // 1东 2南 3西 4北 5白 6发 7中
+        if (num === 4) continue; // 北：留着拔北
+        if (num >= 5) {
+          tier = 2; // 白发中单张
+        } else if (num !== roundWind && num !== seatWind) {
+          tier = 1; // 客风
+        } else {
+          tier = 5; // 场风/自风单张，优先度放最后
+        }
+      } else if (weakBlock) {
+        tier = 4; // 拆嵌张/边张
+      } else if (idx === 0 || idx === 8) {
+        tier = 3; // 一/九单张：只算 1万、9万
+      } else {
+        tier = 5; // 其他
+      }
+
+      items.push({ idx, tile, key, tier });
+    }
+
+    items.sort((a, b) => a.tier - b.tier || a.idx - b.idx);
+    for (let i = 0; i < items.length; i++) items[i].rank = i + 1;
+    return { items };
+  }
+
+  // ---------- 3) 防点炮切牌 ----------
+
+  function defensePlan(snap) {
+    const mySeat = typeof snap.mySeat === 'number' ? snap.mySeat : -1;
+    const riichi = snap.riichi || [];
+    const riichiSeats = [];
+    for (let i = 0; i < riichi.length; i++) {
+      if (riichi[i] && i !== mySeat) riichiSeats.push(i);
+    }
+    if (!riichiSeats.length) {
+      return { active: false, items: [], dangerKeys: [], dangerItems: [] };
+    }
+    if (mySeat >= 0 && riichi[mySeat]) {
+      return { active: false, items: [], dangerKeys: [], dangerItems: [], note: '已立直，只能摸切' };
+    }
+
+    const hand = snap.hand || [];
+    const rivers = snap.rivers || [];
+    const meldsBySeat = snap.meldsBySeat || [];
+    const kitaBySeat = snap.kitaBySeat || [];
+    const myCount = T.toCounts(hand);
+    const turn = mySeat >= 0 && rivers[mySeat] ? rivers[mySeat].length : 0;
+
+    // 已知可见张数（决定字牌还有几张没露面）
+    const visible = new Array(34).fill(0);
+    for (const r of rivers) for (const t of r || []) visible[T.index(t)]++;
+    for (const ms of meldsBySeat) for (const meld of ms || []) for (const t of meld) visible[T.index(t)]++;
+    for (const t of snap.doraIndicators || []) visible[T.index(t)]++;
+    const kitaTotal = kitaBySeat.reduce((a, b) => a + (b || 0), 0);
+    visible[T.index('4z')] += kitaTotal;
+
+    function inRiver(seat, idx) {
+      const r = rivers[seat] || [];
+      return r.some((t) => T.index(t) === idx);
+    }
+    function genbutsuAll(idx) {
+      return riichiSeats.every((s) => inRiver(s, idx));
+    }
+    function genbutsuSome(idx) {
+      return riichiSeats.some((s) => inRiver(s, idx));
+    }
+    function sujiAgainst(idx) {
+      if (idx >= 27) return false;
+      const num = idx % 9 + 1;
+      const suit = (idx / 9) | 0;
+      for (const s of riichiSeats) {
+        for (const t of rivers[s] || []) {
+          const ti = T.index(t);
+          if (ti < 27 && ((ti / 9) | 0) === suit && Math.abs((ti % 9 + 1) - num) === 3) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    const items = [];
+    const dangerKeys = [];
+    const dangerItems = [];
+    for (let idx = 0; idx < 34; idx++) {
+      if (!myCount[idx]) continue;
+      const tile = tileOfIdx(idx);
+      const key = rankKey(tile);
+      let tier;
+      let danger = false;
+
+      if (genbutsuAll(idx)) {
+        tier = 1; // 现物
+      } else if (genbutsuSome(idx)) {
+        tier = 2; // 只对部分立直者是现物
+      } else if (idx >= 27) {
+        const unseenOutside = Math.max(0, 4 - visible[idx] - myCount[idx]);
+        if (unseenOutside >= 3 && turn >= 6) {
+          tier = 7; // 后期还没露面的字：危险
+          danger = true;
+        } else {
+          tier = 3; // 字牌
+        }
+      } else if (idx === 0 || idx === 8) {
+        tier = 4; // 一/九：只算 1万、9万
+      } else if (sujiAgainst(idx)) {
+        tier = 5; // 筋
+      } else {
+        tier = 6; // 其他：最好不切
+        danger = true;
+      }
+
+      items.push({ idx, tile, key, tier, danger });
+    }
+
+    items.sort((a, b) => a.tier - b.tier || a.idx - b.idx);
+    for (let i = 0; i < items.length; i++) items[i].rank = i + 1;
+    for (const it of items) {
+      if (it.danger) {
+        dangerKeys.push(it.key);
+        dangerItems.push(it.tile);
+      }
+    }
+
+    return {
+      active: true,
+      items,
+      dangerKeys,
+      dangerItems,
+      text: items.map((it) => CIRCLED[it.rank - 1] + T.name(it.tile)).join(' → '),
+    };
+  }
+
+  // ---------- 2) 立直判断 ----------
+
+  function riichiDecision({ hand, counts, meldCount, tp, iAmRiichi, othersRiichi, hasPower }) {
+    if (iAmRiichi) return { state: 'declared', text: '已立直' };
+
+    if (othersRiichi) {
+      if (!hasPower) return { state: 'fold', text: '弃和（无役无宝·有人立直）' };
+      return { state: 'damaten', text: '默听（有役/宝·有人立直）' };
+    }
+
+    if (tp) {
+      const wt = tp.waits.map((t) => T.name(t)).slice(0, 4).join('/') || '—';
+      if (tp.idx >= 0) {
+        const d = tileOfIdx(tp.idx);
+        return {
+          state: 'ready',
+          text: '可立直（切' + T.name(d) + '，听' + wt + '）',
+          discardKey: rankKey(d),
+        };
+      }
+      return { state: 'tenpai', text: '听牌（等' + wt + '）' };
+    }
+
+    let bs = 8;
+    const c = counts.slice();
+    if (hand.length % 3 === 2) {
+      for (let i = 0; i < 34; i++) {
+        if (!c[i]) continue;
+        c[i]--;
+        bs = Math.min(bs, shanten(c, meldCount));
+        c[i]++;
+      }
+    } else {
+      bs = shanten(c, meldCount);
+    }
+    return { state: 'build', text: '未听牌（' + shantenText(bs) + '）' };
+  }
+
+  // ---------- 汇总 ----------
+
+  function evaluate(snap, result) {
+    snap = snap || {};
+    result = result || { blocks: [], yaku: [], dora: { total: 0 } };
+
+    const hand = snap.hand || [];
+    const melds = snap.melds || [];
+    const counts = T.toCounts(hand);
+    const meldCount = melds.length;
+    const mySeat = typeof snap.mySeat === 'number' ? snap.mySeat : -1;
+    const riichi = snap.riichi || [];
+    const iAmRiichi = mySeat >= 0 && !!riichi[mySeat];
+    const othersRiichi = riichi.some((r, i) => r && i !== mySeat);
+
+    const discard = discardPlan(snap, result);
+    const hasPower = (result.yaku || []).length > 0 || (result.dora && result.dora.total > 0);
+    const tp = tenpaiInfo(counts, meldCount, hand.length);
+    const riichiInfo = riichiDecision({
+      hand, counts, meldCount, tp, iAmRiichi, othersRiichi, hasPower,
+    });
+
+    const defense = defensePlan(snap);
+    const useDefense = defense.active;
+
+    const items = useDefense ? defense.items : discard.items;
+    const ranks = {};
+    for (const it of items) ranks[it.key] = it.rank;
+    const danger = {};
+    if (useDefense) for (const k of defense.dangerKeys) danger[k] = true;
+
+    return {
+      mode: useDefense ? 'defense' : 'normal',
+      items,
+      ranks,
+      danger,
+      orderText: items.map((it) => CIRCLED[it.rank - 1] + T.name(it.tile)).join(' → '),
+      riichi: riichiInfo,
+      defense: {
+        active: useDefense,
+        text: useDefense ? defense.text : '',
+        dangerText: useDefense && defense.dangerItems.length
+          ? '危险：' + defense.dangerItems.map((t) => T.name(t)).join('、')
+          : '',
+        note: defense.note || '',
+      },
+      turn: mySeat >= 0 && snap.rivers && snap.rivers[mySeat] ? snap.rivers[mySeat].length : 0,
+      wallLeft: snap.wallLeft,
+    };
+  }
+
+  const api = { evaluate, shanten, waits, rankKey, CIRCLED };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else global.SanmaStrategy = api;
+})(typeof window !== 'undefined' ? window : globalThis);
 // 显示层：左上角浮窗。
 // 样式：白字黑描边加阴影；成型的面子/对子加底色高亮；宝牌数与役用彩色强调。
 // 可整体拖动，位置存在 localStorage。
@@ -1131,10 +1589,11 @@
   border-bottom: 1px solid rgba(255,255,255,0.2); margin-bottom: 4px; padding-bottom: 2px;
 }
 .shd-row { display: flex; align-items: baseline; gap: 6px; }
-.shd-label { color: #ffd75e; font-weight: 600; min-width: 3em; text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000; }
+.shd-label { color: #ffd75e; font-weight: 600; min-width: 4.2em; white-space: nowrap; text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000; }
 .shd-chip {
   display: inline-block; margin: 1px 3px 1px 0; padding: 0 5px;
   border-radius: 4px; border: 1px solid rgba(255,255,255,0.35);
+  white-space: nowrap;
 }
 .shd-chip-mentsu { background: rgba(230, 176, 44, 0.55); border-color: rgba(255, 215, 94, 0.8); font-weight: 600; }
 .shd-chip-pair { background: rgba(72, 140, 255, 0.45); border-color: rgba(120, 170, 255, 0.8); }
@@ -1144,6 +1603,8 @@
 .shd-dora { color: #ff9e6d; font-weight: 700; }
 .shd-yaku { color: #9dffa8; }
 .shd-error { color: #ff8080; font-weight: 600; }
+.shd-strategy { color: #9fd2ff; font-weight: 600; }
+.shd-chip-danger { background: rgba(255, 70, 70, 0.18); border-color: #ff6b6b; color: #ffb3b3; }
 `;
 
   let panel = null;
@@ -1228,6 +1689,25 @@
     return s;
   }
 
+  const CIRCLED = [];
+  for (let i = 0; i < 20; i++) CIRCLED.push(String.fromCharCode(0x2460 + i));
+
+  // 红宝并入普通五，和策略层的键一致
+  function rankKey(t) {
+    const m = /^(\d)([mpsz])$/.exec(String(t || ''));
+    return m ? (m[1] === '0' ? '5' : m[1]) + m[2] : null;
+  }
+
+  function tileLabel(t, strat) {
+    const name = T.name(t);
+    const key = rankKey(t);
+    if (!strat || !key) return name;
+    if (strat.danger && strat.danger[key]) return name + '⚠';
+    if (strat.ranks && strat.ranks[key]) return name + CIRCLED[strat.ranks[key] - 1];
+    if (strat.mode === 'normal' && strat.riichi && strat.riichi.discardKey === key) return name + '立';
+    return name;
+  }
+
   const TYPE_LABELS = {
     mentsu: '面子',
     pair: '对子',
@@ -1238,10 +1718,17 @@
   };
   const TYPE_ORDER = ['mentsu', 'pair', 'ryanmen', 'kanchan', 'penchan', 'single'];
 
-  function render(result, snap) {
+  function render(result, snap, strat) {
     ensurePanel();
     panel.style.display = 'block';
     body.textContent = '';
+
+    // 切牌顺序 / 防守切牌（有人立直时自动切换成防守顺序）
+    if (strat) {
+      const { rowDiv } = row(strat.mode === 'defense' ? '防守切牌' : '切牌顺序');
+      rowDiv.appendChild(textSpan(strat.orderText || '—', 'shd-strategy'));
+      body.appendChild(rowDiv);
+    }
 
     // 按类型分组的搭子块
     const byType = {};
@@ -1257,6 +1744,8 @@
         if (type === 'mentsu') chipClass = 'shd-chip-mentsu';
         else if (type === 'pair') chipClass = 'shd-chip-pair';
         else if (type === 'single') chipClass = 'shd-chip-single';
+        const isDanger = !!(strat && strat.danger && b.tiles.some((t) => strat.danger[rankKey(t)]));
+        if (isDanger) chipClass += ' shd-chip-danger';
         let suffix = '';
         if (b.meld) suffix = '·副露';
         if (type === 'kanchan') {
@@ -1265,7 +1754,7 @@
           const missing = nums[0] + 1;
           suffix = (suffix ? suffix + ' ' : '') + '（缺' + missing + '）';
         }
-        rowDiv.appendChild(chip(b.tiles.map(T.name).join(' '), chipClass, suffix));
+        rowDiv.appendChild(chip(b.tiles.map((t) => tileLabel(t, strat)).join(' '), chipClass, suffix));
       }
       body.appendChild(rowDiv);
     }
@@ -1307,6 +1796,35 @@
       'shd-dim'
     ));
     body.appendChild(statRow);
+
+    // 立直判断
+    if (strat && strat.riichi) {
+      const { rowDiv } = row('立直');
+      const state = strat.riichi.state;
+      const cls = state === 'fold' ? 'shd-error'
+        : state === 'ready' ? 'shd-yaku'
+        : state === 'damaten' ? 'shd-strategy'
+        : 'shd-dim';
+      rowDiv.appendChild(textSpan(strat.riichi.text, cls));
+      body.appendChild(rowDiv);
+    }
+
+    // 防守状态
+    if (strat) {
+      const { rowDiv } = row('防守');
+      if (strat.defense && strat.defense.active) {
+        rowDiv.appendChild(textSpan('已切换（有人立直）', 'shd-strategy'));
+        if (strat.defense.dangerText) {
+          rowDiv.appendChild(textSpan('  ' + strat.defense.dangerText, 'shd-error'));
+        }
+      } else {
+        rowDiv.appendChild(textSpan(
+          (strat.defense && strat.defense.note) || '未触发（没人立直）',
+          'shd-dim'
+        ));
+      }
+      body.appendChild(rowDiv);
+    }
   }
 
   function hide() {
@@ -1352,7 +1870,8 @@
       if (key === lastKey) return;
       lastKey = key;
       const result = global.SanmaAnalysis.analyze(snap);
-      global.SanmaUI.render(result, snap);
+      const strat = global.SanmaStrategy ? global.SanmaStrategy.evaluate(snap, result) : null;
+      global.SanmaUI.render(result, snap, strat);
     } catch (e) {
       console.warn('[三麻手牌拆解] 运行异常：', e);
       global.SanmaUI.showError();

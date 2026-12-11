@@ -275,6 +275,25 @@ test('状态机：别家摸牌不带牌值（服务器隐藏）也不报错', ()
   assert.deepStrictEqual(e.snapshot().hand, T13);
 });
 
+test('状态机：记录牌河、立直、他家副露、拔北、余牌', () => {
+  const { e, conn } = authed(); // 我 = 座位 1
+  feed(e, conn, 'ActionNewRound', newRoundPayload(T13, ['4z'], 0, 0));
+  feed(e, conn, 'ActionDiscardTile', cat(fNum(1, 0), fStr(2, '3p')));
+  feed(e, conn, 'ActionDiscardTile', cat(fNum(1, 0), fStr(2, '5p'), fNum(3, 1))); // 座位 0 立直
+  feed(e, conn, 'ActionChiPengGang', cat(
+    fNum(1, 0), fNum(2, 1), fStr(3, '2z'), fStr(3, '2z'), fStr(3, '2z')
+  ));
+  feed(e, conn, 'ActionBaBei', cat(fNum(1, 0)));
+  feed(e, conn, 'ActionDealTile', cat(fNum(1, 1), fStr(2, '2z'), fNum(3, 55)));
+  const snap = e.snapshot();
+  assert.deepStrictEqual(snap.rivers[0], ['3p', '5p']);
+  assert.strictEqual(snap.riichi[0], true);
+  assert.deepStrictEqual(snap.meldsBySeat[0], [['2z', '2z', '2z']]);
+  assert.strictEqual(snap.kitaBySeat[0], 1);
+  assert.strictEqual(snap.wallLeft, 55);
+  assert.deepStrictEqual(snap.rivers[1], []);
+});
+
 test('状态机：无关消息不会误伤状态', () => {
   const { e, conn } = authed();
   e.onFrame(frameNotify('.lq.NotifySomeLobbyThing', fNum(1, 1)), conn);
