@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         三麻手牌拆解浮窗
 // @namespace    https://github.com/PillPot/
-// @version      0.4.0
+// @version      0.4.1
 // @description  对局中按进张效率提示切牌顺序、按危险度提示防守切牌，并显示立直判断（可立/默听/弃和）、手牌拆解、字牌分类、宝牌与已成立的役。
 // @author       PillPot
 // @match        https://game.maj-soul.com/*
@@ -1863,7 +1863,11 @@
     // 切牌顺序 / 防守切牌（有人立直时自动切换成防守顺序）
     if (strat) {
       const { rowDiv } = row(strat.mode === 'defense' ? '防守切牌' : '切牌顺序');
-      rowDiv.appendChild(textSpan(strat.orderText || '—', 'shd-strategy'));
+      if (strat.orderText) {
+        rowDiv.appendChild(textSpan(strat.orderText, 'shd-strategy'));
+      } else {
+        rowDiv.appendChild(textSpan('等摸牌（轮到你时显示）', 'shd-dim'));
+      }
       body.appendChild(rowDiv);
     }
 

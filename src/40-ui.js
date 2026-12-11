@@ -166,7 +166,11 @@
     // 切牌顺序 / 防守切牌（有人立直时自动切换成防守顺序）
     if (strat) {
       const { rowDiv } = row(strat.mode === 'defense' ? '防守切牌' : '切牌顺序');
-      rowDiv.appendChild(textSpan(strat.orderText || '—', 'shd-strategy'));
+      if (strat.orderText) {
+        rowDiv.appendChild(textSpan(strat.orderText, 'shd-strategy'));
+      } else {
+        rowDiv.appendChild(textSpan('等摸牌（轮到你时显示）', 'shd-dim'));
+      }
       body.appendChild(rowDiv);
     }
 
