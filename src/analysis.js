@@ -209,6 +209,24 @@
     blocks.push(...honorBlocks(counts));
     for (const m of melds) blocks.push(meldBlock(m));
 
+    // 还原红宝标记：拆解计数时红五与普通五合并，这里按手牌红宝预算标回去
+    // （只处理自家拆解出的块；副露块保留原始牌值，红牌信息本来就在）
+    const redBudget = new Array(34).fill(0);
+    for (const t of hand) {
+      if (String(t)[0] === '0') redBudget[T.index(t)]++;
+    }
+    for (const b of blocks) {
+      if (b.meld) continue;
+      b.tiles = b.tiles.map((t) => {
+        const i = T.index(t);
+        if (redBudget[i] > 0 && t[0] !== '0') {
+          redBudget[i]--;
+          return '0' + t[1];
+        }
+        return t;
+      });
+    }
+
     // 统计
     const stats = { mentsu: 0, pair: 0, taatsu: 0, single: 0 };
     for (const b of blocks) {

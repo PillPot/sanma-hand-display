@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>三麻手牌拆解浮窗 - 预览</title>
+<style>
+  body { margin: 0; height: 100vh; background: linear-gradient(160deg, #2b4a63, #1a2733 60%, #233042); font-family: sans-serif; }
+  #toolbar { position: fixed; right: 16px; top: 16px; z-index: 1000000; }
+  #toolbar button { display: block; margin: 4px 0; padding: 6px 14px; font-size: 14px; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="toolbar">
+  <button onclick="load(1)">场景1：完整手牌</button>
+  <button onclick="load(2)">场景2：清一色断幺</button>
+  <button onclick="load(3)">场景3：副露+拔北</button>
+</div>
+
+<script>
+  // 模拟雀魂游戏内部对象（字段名与真实游戏一致）
+  var t = function (v) { return { val: v }; };
+  var a = function (arr) { return arr.map(t); };
+
+  function makeInst(scenario) {
+    var inst = {
+      mainrole: { hand: [] },
+      players: [
+        { container_ming: { pais: [] }, container_babei: { pais: [] } },
+        { container_ming: { pais: [] }, container_babei: { pais: [] } },
+        { container_ming: { pais: [] }, container_babei: { pais: [] } },
+      ],
+      dora: [],
+      player_datas: [{}, {}, {}],
+      seat: 1,
+      index_change: 0,
+      index_ju: 1,
+    };
+    if (scenario === 1) {
+      inst.mainrole.hand = a(['3p','4p','5p','2p','2p','6s','6s','6s','1p','2p','8p','7z','7z','7z']);
+      inst.dora = ['7p'];
+    } else if (scenario === 2) {
+      inst.mainrole.hand = a(['0p','2p','3p','4p','5p','6p','7p','8p','2p','2p']);
+      inst.dora = ['4p'];
+    } else if (scenario === 3) {
+      inst.mainrole.hand = a(['2p','4p','1m','9m','5z']);
+      inst.players[0].container_ming.pais = a(['1z','1z','1z']);
+      inst.players[0].container_babei.pais = [t('4z'), t('4z')];
+      inst.dora = ['3z'];
+      inst.seat = 2;
+      inst.index_ju = 0;
+    }
+    return inst;
+  }
+
+  window.view = { DesktopMgr: { Inst: makeInst(1) } };
+  window.load = function (n) { window.view.DesktopMgr.Inst = makeInst(n); };
+</script>
+
+<!-- 被测对象：拼装出来的油猴脚本本体 -->
+<script src="../sanma-hand-display.user.js"></script>
+</body>
+</html>

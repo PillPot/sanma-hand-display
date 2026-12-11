@@ -268,6 +268,27 @@ test('宝牌行与役都在完整分析结果里', () => {
   assert.ok(Array.isArray(r.blocks) && r.blocks.length > 0);
 });
 
+test('红宝牌在拆解块中保留红标：单张显示为红五饼', () => {
+  const r = A.analyze({ hand: h('0p 2p 3p') });
+  assert.deepStrictEqual(blocksOf(r), [
+    { type: 'ryanmen', names: ['2饼', '3饼'] },
+    { type: 'single', names: ['红五饼'] },
+  ]);
+});
+
+test('红宝牌在搭子/面子块中保留红标：0p 5p 是对子（一红一普）', () => {
+  const r = A.analyze({ hand: h('0p 5p') });
+  assert.deepStrictEqual(blocksOf(r), [{ type: 'pair', names: ['红五饼', '5饼'] }]);
+});
+
+test('红宝数量多于普通时不会重复标红：0p 0p 5p', () => {
+  const r = A.analyze({ hand: h('0p 0p 5p') });
+  // 三张五饼：两张红的，一张普通 —— 刻子
+  assert.deepStrictEqual(blocksOf(r), [
+    { type: 'mentsu', names: ['红五饼', '红五饼', '5饼'] },
+  ]);
+});
+
 test('空手牌不崩溃', () => {
   const r = A.analyze({ hand: [] });
   assert.deepStrictEqual(r.blocks, []);
